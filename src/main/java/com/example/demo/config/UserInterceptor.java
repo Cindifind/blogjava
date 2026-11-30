@@ -1,6 +1,5 @@
 package com.example.demo.config;
 
-import com.example.demo.auth.mapper.UserInfoMapper;
 import com.example.demo.auth.model.UserInfo;
 import com.example.demo.server.UserInfoServer;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,8 +13,6 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 @Component
 public class UserInterceptor implements HandlerInterceptor {
-    @Autowired
-    private UserInfoMapper userInfoMapper;
     @Autowired
     private UserInfoServer userInfoServer;
     private static final Logger log = LoggerFactory.getLogger(UserInterceptor.class);
@@ -36,7 +33,7 @@ public class UserInterceptor implements HandlerInterceptor {
         }
         token = token.replace("Bearer ", "");
         String email = userInfoServer.getEmailByAccessToken(token);
-        UserInfo userInfo = userInfoMapper.getUserInfoByEmail(email);
+        UserInfo userInfo = userInfoServer.getUserInfoByEmail(email);
         System.out.println(userInfo);
         if (userInfo == null) {
             log.info("用户不存在");

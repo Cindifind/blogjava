@@ -2,7 +2,6 @@ package com.example.demo.auth.server;
 
 import com.example.demo.auth.mapper.UserInfoMapper;
 import com.example.demo.auth.model.UserInfo;
-import com.example.demo.auth.util.Argon2Util;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -28,11 +27,8 @@ public class RegisterServer {
         }
 
         try {
-            // 验证成功，执行注册逻辑
+            // 验证成功，执行注册逻辑；密码已是客户端 Argon2 哈希后的值，服务端不再生成盐和二次哈希
             userInfo.setIsEnable(userInfo.getGrade() == 1);
-            String salt = Argon2Util.generateRandomSalt();
-            userInfo.setSalt(salt);
-            userInfo.setPassword(Argon2Util.argon2Hash(userInfo.getPassword(), salt));
             userInfoMapper.insertUserInfo(userInfo);
 
             Map<String, Object> response = new HashMap<>();

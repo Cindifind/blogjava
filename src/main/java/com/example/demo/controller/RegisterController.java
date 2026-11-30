@@ -42,11 +42,10 @@ public class RegisterController {
                 return createErrorResponse("邮箱已存在");
             }
 
-            // 创建用户信息
-            String token = email + password;
+            // 创建用户信息，password 已是客户端 Argon2 哈希后的密码，服务端直接存入
             UserInfo userInfo = new UserInfo();
             userInfo.setEmail(email);
-            userInfo.setPassword(token);
+            userInfo.setPassword(password);
             userInfo.setGrade(grade);
 
             // 调用注册服务

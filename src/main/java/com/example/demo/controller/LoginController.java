@@ -20,8 +20,8 @@ public class LoginController {
 
     @Client(address = "/login", name = "login")
     @PostMapping("/login")
-    public ResponseEntity<Map<String, Object>> login(@RequestParam String emailHash, @RequestParam String password) {
-        return ResponseEntity.ok(userInfoServer.login(emailHash, password));
+    public ResponseEntity<Map<String, Object>> login(@RequestParam String emailHash, @RequestParam String password, @RequestParam String salt) {
+        return ResponseEntity.ok(userInfoServer.login(emailHash, password, salt));
     }
 
     @Client(address = "/getsalt", name = "getsalt")

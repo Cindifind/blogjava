@@ -3,6 +3,7 @@ package com.example.demo.server;
 import com.example.demo.auth.mapper.UserInfoMapper;
 import com.example.demo.auth.model.UserInfo;
 import com.example.demo.auth.util.Argon2Util;
+import com.example.demo.bilibliWebsocket.Json;
 import kong.unirest.HttpResponse;
 import kong.unirest.Unirest;
 import org.json.JSONArray;
@@ -25,11 +26,37 @@ public class UserInfoServer {
     @Autowired
     private UserInfoMapper userInfoMapper;
     private static final Logger log = LoggerFactory.getLogger(UserInfoServer.class);
+    // 用户信息缓存的键前缀，形如 user:info:{email}
+    private static final String USER_INFO_KEY_PREFIX = "user:info:";
+    // 用户信息缓存有效期，与accessToken保持一致
+    private static final long USER_INFO_CACHE_SECONDS = TimeUnit.HOURS.toSeconds(1);
+    // 登录一次性盐的键前缀，形如 login:salt:{email}
+    private static final String ONE_TIME_SALT_KEY_PREFIX = "login:salt:";
+    // 一次性盐的有效期（秒）
+    private static final long ONE_TIME_SALT_SECONDS = 5;
 
-    public Map<String, Object> login(String emailHash, String password) {
-        String email = redisTemplate.opsForValue().get(emailHash);
-        UserInfo userInfo = userInfoMapper.getUserInfoByEmail(email);
-        if (email == null || userInfo == null || !equalsChar(password, userInfo.getPassword())) {
+    public Map<String, Object> login(String emailHash, String password, String salt) {
+        // 通过 emailHash 从缓存中取出邮箱（与一次性盐同时写入，均为5秒有效）
+        String email = emailHash == null ? null : redisTemplate.opsForValue().get(emailHash);
+        // 取出并删除一次性盐，保证同一个盐只能使用一次
+        String saltKey = email == null ? null : ONE_TIME_SALT_KEY_PREFIX + email;
+        String cachedSalt = saltKey == null ? null : redisTemplate.opsForValue().get(saltKey);
+        if (cachedSalt != null) {
+            redisTemplate.delete(saltKey);
+        }
+        UserInfo userInfo = email == null ? null : userInfoMapper.getUserInfoByEmail(email);
+        // 服务端用 邮箱 + 数据库中已哈希的密码 + 一次性盐 拼接后加静态盐做 Argon2 哈希，与客户端提交的哈希做恒时比较
+        boolean passwordMatched = cachedSalt != null
+                && password != null
+                && cachedSalt.equals(salt)
+                && userInfo != null
+                && userInfo.getPassword() != null
+                && equalsChar(Argon2Util.argon2Hash(emailHash + userInfo.getPassword() + cachedSalt, Argon2Util.SALT), password);
+        log.info("emailHash: {}", emailHash);
+        log.info("userInfo.getPassword {}", passwordMatched);
+        log.info("cachedSalt: {}", cachedSalt);
+        log.info("Argon2Util.SALT {}", Argon2Util.SALT);
+        if (!passwordMatched) {
             Map<String, Object> response = new HashMap<>();
             response.put("code", 401);
             response.put("message", "用户不存在或账号密码不正确");
@@ -90,6 +117,8 @@ public class UserInfoServer {
 
         userInfo.setAccessToken(accessToken);
         userInfo.setRefreshToken(refreshToken);
+        // 登录成功后把用户信息写入缓存，供拦截器读取
+        cacheUserInfo(userInfo);
         return response;
     }
 
@@ -142,13 +171,10 @@ public class UserInfoServer {
             response.put("data", Argon2Util.generateRandomSalt());
             return response;
         }
-        String salt = userInfoMapper.getSalt(email);
-        if (salt == null) {
-            salt = Argon2Util.generateRandomSalt();
-        } else {
-            // 使用 setIfAbsent 实现原子操作（仅当 key 不存在时设置）
-            redisTemplate.opsForValue().setIfAbsent(hash, email, 5, TimeUnit.SECONDS);
-        }
+        // 动态生成一次性盐并写入缓存（5秒有效），同时缓存 emailHash 与邮箱的对应关系，均不再从数据库取盐
+        String salt = Argon2Util.generateRandomSalt();
+        redisTemplate.opsForValue().set(hash, email, ONE_TIME_SALT_SECONDS, TimeUnit.SECONDS);
+        redisTemplate.opsForValue().set(ONE_TIME_SALT_KEY_PREFIX + email, salt, ONE_TIME_SALT_SECONDS, TimeUnit.SECONDS);
         response.put("data", salt);
         return response;
     }
@@ -222,6 +248,51 @@ public class UserInfoServer {
         response.put("refreshToken", result.get(1).toString());
         response.put("accessToken", result.get(2).toString());
         return response;
+    }
+
+    // 将用户信息写入缓存（不包含密码等敏感字段），供拦截器等读取
+    public void cacheUserInfo(UserInfo userInfo) {
+        if (userInfo == null || userInfo.getEmail() == null) {
+            return;
+        }
+        UserInfo cacheUserInfo = new UserInfo();
+        cacheUserInfo.setEmail(userInfo.getEmail());
+        cacheUserInfo.setGrade(userInfo.getGrade());
+        cacheUserInfo.setIsEnable(userInfo.isIsEnable());
+        cacheUserInfo.setImgUrl(userInfo.getImgUrl());
+        cacheUserInfo.setName(userInfo.getName());
+        try {
+            redisTemplate.opsForValue().set(USER_INFO_KEY_PREFIX + userInfo.getEmail(),
+                    Json.JSON.writeValueAsString(cacheUserInfo),
+                    USER_INFO_CACHE_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.error("写入用户信息缓存失败:{}", e.getMessage());
+        }
+    }
+
+    // 优先从缓存中获取用户信息，未命中时回源数据库并重新写入缓存
+    public UserInfo getUserInfoByEmail(String email) {
+        if (email == null) {
+            return null;
+        }
+        String cachedUserInfo = redisTemplate.opsForValue().get(USER_INFO_KEY_PREFIX + email);
+        if (cachedUserInfo != null) {
+            try {
+                return Json.JSON.readValue(cachedUserInfo, UserInfo.class);
+            } catch (Exception e) {
+                log.error("解析用户信息缓存失败:{}", e.getMessage());
+            }
+        }
+        UserInfo userInfo = userInfoMapper.getUserInfoByEmail(email);
+        if (userInfo != null) {
+            cacheUserInfo(userInfo);
+        }
+        return userInfo;
+    }
+
+    // 通过accessToken从缓存中获取用户信息
+    public UserInfo getUserInfoByAccessToken(String accessToken) {
+        return getUserInfoByEmail(getEmailByAccessToken(accessToken));
     }
 
     // 通过accessToken查询email

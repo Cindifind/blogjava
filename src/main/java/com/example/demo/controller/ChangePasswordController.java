@@ -2,7 +2,6 @@ package com.example.demo.controller;
 
 import com.example.demo.auth.mapper.UserInfoMapper;
 import com.example.demo.auth.server.VerificationCodeService;
-import com.example.demo.auth.util.Argon2Util;
 import com.example.demo.auth.util.GetSh256;
 import jakarta.servlet.http.HttpServletRequest;
 import org.example.text.client.Client;
@@ -52,10 +51,9 @@ public class ChangePasswordController {
             return verifyResult;
         }
 
-        // 验证成功，更新密码
+        // 验证成功，更新密码；password 已是客户端 Argon2 哈希后的值，服务端直接入库
         try {
-            String salt = Argon2Util.generateRandomSalt();
-            userInfoMapper.updateUserInfoPassword(email, Argon2Util.argon2Hash(email+password,salt),salt);
+            userInfoMapper.updateUserInfoPassword(email, password);
             Map<String, Object> response = new HashMap<>();
             response.put("code", 200);
             response.put("message", "密码修改成功");
